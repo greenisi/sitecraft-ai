@@ -171,6 +171,8 @@ export interface DesignSystem {
   typography: {
     headingFont: string;
     bodyFont: string;
+    /** Third typeface for labels and numbers. Set by bespoke builds only. */
+    accentFont?: string;
     scale: Record<string, { size: string; lineHeight: string; weight: string }>;
   };
   spacing: Record<string, string>;

@@ -46,6 +46,8 @@ import { repairDeadImageUrls, createGalleryContext } from './image-guard';
 import { injectSectionDividers, injectLayoutRuntimes } from './divider-injector';
 import { generateDynamicsRuntimeComponent } from '@/lib/templates/base/dynamics-runtime';
 import { enforceLinkIntegrity } from './link-guard';
+import { isBespokeBuild } from './bespoke/mode';
+import { generateBespokeComponents, BespokeFoundationError } from './bespoke/pipeline';
 import { injectBookingForm } from './booking-injector';
 import { pickSiteMotion, varyInteriorRhythm } from './motion-variety';
 import { buildGalleryPromptBlock, getIndustryGallery } from './image-gallery';
@@ -801,6 +803,46 @@ function autoFixSyntax(content: string): string {
 }
 
 /**
+ * The per-file checks every generated file goes through, as one call: syntax
+ * auto-fix, a real parse, an AI repair if that fails, the contrast guards and
+ * the dead-image swap. Returns null when the file cannot be made to parse, so
+ * the caller drops it rather than shipping code the preview cannot render.
+ *
+ * Used by the bespoke path. The standard path below keeps its own inline copy
+ * of this sequence so its behaviour is untouched.
+ */
+export async function finalizeGeneratedFile(
+  rawContent: string,
+  filePath: string,
+  galleryCtx: ReturnType<typeof createGalleryContext>
+): Promise<string | null> {
+  let content = rawContent;
+  if (!/\.(tsx?|jsx?)$/.test(filePath)) return content;
+
+  if (checkBasicSyntax(content, filePath)) {
+    content = autoFixSyntax(content);
+  }
+  if (!isParseable(content, filePath)) {
+    const repaired = await repairWithAI(content, filePath);
+    if (!repaired) return null;
+    content = repaired;
+  }
+
+  const shadelessBugs = findShadelessBrandColors(content);
+  if (shadelessBugs.length > 0) {
+    const fixed = await repairShadelessColors(content, filePath, shadelessBugs);
+    if (fixed) content = fixed;
+  }
+  const contrastBugs = findContrastBugs(content);
+  if (contrastBugs.length > 0) {
+    const fixed = await repairContrastWithAI(content, filePath, contrastBugs);
+    if (fixed) content = fixed;
+  }
+
+  return repairDeadImageUrls(content, galleryCtx);
+}
+
+/**
  * Streams component generation from Claude. Yields GenerationEvents as
  * components are being streamed and completed.
  */
@@ -1447,15 +1489,33 @@ export async function* runGenerationPipeline(
   yield { type: 'stage-complete', stage: 'blueprint' };
 
   // ── Stage 4: Component Generation (streaming) ─────────────────────────
+  // Paid tiers take the bespoke path: a written direction, the site's own
+  // stylesheet and shared chrome, then one pass per page. If its foundation
+  // pass fails before any page exists, the build falls back to the standard
+  // single-pass generator instead of failing.
+  let componentEvents = generateComponents(
+    config,
+    designSystem,
+    blueprint,
+    referenceBrief,
+    designVariety,
+    artDirection
+  );
+  if (isBespokeBuild(config.modelTier)) {
+    const standard = componentEvents;
+    componentEvents = (async function* () {
+      try {
+        yield* generateBespokeComponents(config, designSystem, blueprint, artDirection);
+      } catch (err) {
+        if (!(err instanceof BespokeFoundationError)) throw err;
+        console.warn('[bespoke] foundation failed, using the standard path:', err.message);
+        yield* standard;
+      }
+    })();
+  }
+
   try {
-    for await (const event of generateComponents(
-      config,
-      designSystem,
-      blueprint,
-      referenceBrief,
-      designVariety,
-      artDirection
-    )) {
+    for await (const event of componentEvents) {
       // Collect generated files from the internal _files property
       const { _files: internalFiles, ...publicEvent } = event;
       if (internalFiles) {

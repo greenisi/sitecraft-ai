@@ -2,6 +2,9 @@ import { NextRequest, NextResponse } from 'next/server';
 import { parse as babelParse } from '@babel/parser';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { LUCIDE_ICON_PATHS } from '@/lib/preview/lucide-icons';
+import { parseIconImport } from '@/lib/preview/icon-imports';
+import { fontsUsedInCss, googleFontsHref, LEGACY_PREVIEW_FONTS } from '@/lib/ai/bespoke/fonts';
+import { sanitizeSiteCss } from '@/lib/ai/bespoke/site-css';
 
 export const runtime = 'nodejs';
 
@@ -411,6 +414,30 @@ interface LiveData {
   businessInfo: Record<string, unknown> | null;
 }
 
+/**
+ * Standard sites sometimes ship a transparent navbar over a light page. A
+ * bespoke site styles its own top bar, so this is not applied there.
+ */
+const LEGACY_NAV_FIX_CSS = `  
+      /* Fix transparent navbars: ensure they are visible on light backgrounds */
+      nav.bg-transparent,
+      nav[class*="bg-transparent"] {
+        background-color: white !important;
+        border-bottom: 1px solid #e5e7eb !important;
+        box-shadow: 0 1px 3px rgba(0,0,0,0.05) !important;
+      }
+      nav.bg-transparent a[class*="text-white"],
+      nav.bg-transparent [class*="text-white"],
+      nav[class*="bg-transparent"] a[class*="text-white"],
+      nav[class*="bg-transparent"] [class*="text-white"] {
+        color: #111827 !important;
+      }
+      nav.bg-transparent a[class*="text-white"]:hover,
+      nav[class*="bg-transparent"] a[class*="text-white"]:hover {
+        color: #7c3aed !important;
+      }
+`;
+
 function buildPreviewHTML(
   files: FileRecord[],
   page: string,
@@ -432,6 +459,33 @@ function buildPreviewHTML(
       .replace(/@tailwind\s+[^;]+;/g, '')
       .replace(/@import\s+[^;]+;/g, '')
   ).trim();
+
+  // A bespoke site ships its own stylesheet next to globals.css. It is inlined
+  // after the globals so its rules win, exactly as the import order does in
+  // the published build.
+  const siteCssRaw = files.find((f) => f.file_path === 'src/app/site.css')?.content || '';
+  const siteCss = siteCssRaw ? sanitizeSiteCss(siteCssRaw) : '';
+  const isBespoke = siteCss.length > 0;
+
+  // Typefaces: the ten the preview has always loaded, plus whatever this
+  // site's design system and stylesheet name. Without this a site set in
+  // Anton or Newsreader previews in a fallback font and looks nothing like
+  // what gets published.
+  let designFonts: string[] = [];
+  try {
+    const typography = JSON.parse(
+      files.find((f) => f.file_path === 'src/lib/design-system.json')?.content || '{}'
+    ).typography as { headingFont?: string; bodyFont?: string; accentFont?: string } | undefined;
+    designFonts = [typography?.headingFont, typography?.bodyFont, typography?.accentFont].filter(
+      (font): font is string => typeof font === 'string'
+    );
+  } catch {
+    // An unreadable design system just means no extra fonts.
+  }
+  const extraFontsHref = googleFontsHref(
+    [...designFonts, ...fontsUsedInCss(siteCss)].filter((font) => !LEGACY_PREVIEW_FONTS.includes(font))
+  );
+  const extraFontsLink = extraFontsHref ? `<link href="${extraFontsHref}" rel="stylesheet" />` : '';
 
   // Resolve the page file for the requested path
   const pageFilePath = resolvePageFilePath(page);
@@ -565,11 +619,17 @@ function App() {
     .map((f) => f.content)
     .join('\n');
   const lucideImports = [...allOriginalCode.matchAll(/import\s*\{([^}]+)\}\s*from\s*['"]lucide-react['"]/g)];
-  const allIconNames = new Set<string>();
+  // Local name -> lucide icon name. `Image as ImageIcon` declares ImageIcon and
+  // draws the Image icon; before this was handled the alias was emitted
+  // verbatim as a variable name and the whole preview failed to compile.
+  const allIconNames = new Map<string, string>();
+  // The preview already defines these as the next/image and next/link shims.
+  const reservedLocals = new Set(['Image', 'Link', 'React']);
   for (const m of lucideImports) {
-    const names = m[1].split(',').map((n) => n.trim()).filter(Boolean);
-    for (const name of names) {
-      allIconNames.add(name);
+    for (const entry of m[1].split(',')) {
+      const parsed = parseIconImport(entry);
+      if (!parsed || reservedLocals.has(parsed.local)) continue;
+      allIconNames.set(parsed.local, parsed.icon);
     }
   }
   // Get design system for tailwind config
@@ -588,6 +648,7 @@ tailwind.config = {
       fontFamily: {
         heading: [${JSON.stringify(ds.typography?.headingFont || 'Space Grotesk')}, 'sans-serif'],
         body: [${JSON.stringify(ds.typography?.bodyFont || 'Inter')}, 'sans-serif'],
+        accent: [${JSON.stringify(ds.typography?.accentFont || ds.typography?.bodyFont || 'Inter')}, 'monospace'],
       },
       keyframes: {
         fadeIn: {
@@ -693,30 +754,15 @@ tailwind.config = {
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=Space+Grotesk:wght@400;500;600;700&family=DM+Sans:wght@400;500;600;700&family=Poppins:wght@300;400;500;600;700&family=Playfair+Display:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Outfit:wght@300;400;500;600;700&family=Sora:wght@300;400;500;600;700&family=Manrope:wght@300;400;500;600;700;800&family=Lora:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  ${extraFontsLink}
   <style>
     body { margin: 0; padding: 0; }
     @keyframes shimmer { 0% { background-position: -200% 0; } 100% { background-position: 200% 0; } }
     #__loading { font-family: system-ui, sans-serif; }
     #__loading .bar { background: linear-gradient(90deg, #f0f0f0 25%, #e0e0e0 50%, #f0f0f0 75%); background-size: 200% 100%; animation: shimmer 1.5s infinite; border-radius: 4px; }
     ${cleanedCss}
-  
-      /* Fix transparent navbars: ensure they are visible on light backgrounds */
-      nav.bg-transparent,
-      nav[class*="bg-transparent"] {
-        background-color: white !important;
-        border-bottom: 1px solid #e5e7eb !important;
-        box-shadow: 0 1px 3px rgba(0,0,0,0.05) !important;
-      }
-      nav.bg-transparent a[class*="text-white"],
-      nav.bg-transparent [class*="text-white"],
-      nav[class*="bg-transparent"] a[class*="text-white"],
-      nav[class*="bg-transparent"] [class*="text-white"] {
-        color: #111827 !important;
-      }
-      nav.bg-transparent a[class*="text-white"]:hover,
-      nav[class*="bg-transparent"] a[class*="text-white"]:hover {
-        color: #7c3aed !important;
-      }
+    ${siteCss}
+    ${isBespoke ? '' : LEGACY_NAV_FIX_CSS}
       </style>
 </head>
 <body>
@@ -801,7 +847,7 @@ ${tailwindExtendScript}
     const __ICON_PATHS__: Record<string, string[]> = ${JSON.stringify(
       // Only include icon paths that are actually used
       Object.fromEntries(
-        [...allIconNames]
+        [...new Set(allIconNames.values())]
           .filter((name) => LUCIDE_ICON_PATHS[name])
           .map((name) => [name, LUCIDE_ICON_PATHS[name]])
       )
@@ -839,7 +885,7 @@ ${tailwindExtendScript}
     };
 
     // Icon shims for all lucide icons used in generated code
-${[...allIconNames].map((name) => `    const ${name} = createIcon('${name}');`).join('\n')}
+${[...allIconNames].map(([local, icon]) => `    const ${local} = createIcon('${icon}');`).join('\n')}
 
     // clsx / cn / twMerge utility shims
     const clsx = (...args: any[]) => args.flat().filter(Boolean).join(' ');
