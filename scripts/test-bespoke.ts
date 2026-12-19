@@ -8,8 +8,9 @@ import { fontsUsedInCss, googleFontsHref, resolveFont, resolveFontOr } from '../
 import { isBespokeBuild } from '../src/lib/ai/bespoke/mode';
 import { pageFilePath, pagePrefix } from '../src/lib/ai/bespoke/prompts';
 import { makeRevealsFailOpen, sanitizeSiteCss } from '../src/lib/ai/bespoke/site-css';
-import { extractProjectId, HONESTY_CHECKED, honestyIssues, parseDirection, prefixBlueprintSections, tidyDoubleHyphens } from '../src/lib/ai/bespoke/pipeline';
-import { buildVerifiedGallery, collectPhotos, parseDescribedVerdicts, parsePexelsResults, parseVerdicts, replaceRejectedPhotos, verifiedGalleryBlock } from '../src/lib/ai/bespoke/photo-check';
+import { extractProjectId, HONESTY_CHECKED, honestyIssues, parseDirection, prefixBlueprintSections, scrubFreeOffers, tidyDoubleHyphens } from '../src/lib/ai/bespoke/pipeline';
+import { buildVerifiedGallery, collectPhotos, parseDescribedVerdicts, parsePexelsResults, parseVerdicts, replaceRejectedPhotos, stripPhotos, verifiedGalleryBlock } from '../src/lib/ai/bespoke/photo-check';
+import { extractCopy, parseClaimAudit } from '../src/lib/ai/bespoke/fact-check';
 import { generateDynamicsRuntimeComponent } from '../src/lib/templates/base/dynamics-runtime';
 import { parseIconImport } from '../src/lib/preview/icon-imports';
 import { generateGlobalsCss } from '../src/lib/templates/base/globals-css';
@@ -258,6 +259,58 @@ test('bespoke globals skip the font import and the per-section clip', () => {
   assert.ok(bespoke.includes('overflow-x: clip'));
   assert.ok(standard.includes('@import url') && standard.includes('section {'));
   assert.ok(bespoke.includes('html[data-motion] [data-reveal]'), 'the fail-open reveal rules stay');
+});
+
+test('copy is pulled out of a component and code is left behind', () => {
+  const lines = extractCopy(`'use client';
+import Link from 'next/link';
+const AREAS = ['Tybee Island area', 'Pooler area'];
+export default function Hero() {
+  return (
+    <section className="rl-stage rl-stage--dark" data-progress>
+      <h1 className="rl-display"><span style={{ display: 'block' }}>HOUSE FOR 30 YEARS.</span></h1>
+      <p>We walk every roof in person.</p>
+      <img src="https://images.unsplash.com/photo-1" alt="Roofer on a pitched roof" />
+      <Link href="/quote" className="rl-btn rl-btn--accent">Request a quote</Link>
+    </section>
+  );
+}`);
+  for (const want of ['Tybee Island area', 'HOUSE FOR 30 YEARS.', 'We walk every roof in person.', 'Roofer on a pitched roof', 'Request a quote']) {
+    assert.ok(lines.includes(want), `missing: ${want} in ${JSON.stringify(lines)}`);
+  }
+  for (const line of lines) {
+    assert.ok(!/rl-|next\/link|unsplash|use client|\/quote/.test(line), `code leaked: ${line}`);
+  }
+});
+test('a photo with no replacement is taken out', () => {
+  const files = [
+    { path: 'src/components/A.tsx', content: '<div className="frame">\n<img\n  src="https://images.unsplash.com/photo-111-aaa?w=1200"\n  alt="x" className="h-full" />\n<img src="https://images.unsplash.com/photo-222-bbb?w=800" alt="y" /></div>' },
+    { path: 'src/app/site.css', content: ".a { background-image: url('https://images.unsplash.com/photo-111-aaa?w=1600'); }" },
+  ];
+  const out = stripPhotos(files, ['photo-111-aaa']);
+  assert.ok(!out[0].content.includes('photo-111-aaa') && out[0].content.includes('photo-222-bbb') && out[0].content.includes('className="frame"'));
+  assert.equal(out[1].content, '.a { background-image: none; }');
+});
+test('an offer the owner never made loses its "free"', () => {
+  assert.equal(scrubFreeOffers('FREE INSPECTION', 'roofing in Savannah'), 'INSPECTION');
+  assert.equal(scrubFreeOffers('Get Your Free Quote today', 'roofing'), 'Get Your Quote today');
+  assert.equal(scrubFreeOffers('Book a free inspection.', 'roofing'), 'Book an inspection.');
+  assert.equal(scrubFreeOffers('Request a free, written estimate', 'roofing'), 'Request a written estimate');
+  assert.equal(scrubFreeOffers('Free inspection requests', 'roofing'), 'Inspection requests');
+  assert.equal(scrubFreeOffers('Free inspection', 'we do free inspections'), 'Free inspection');
+  assert.equal(scrubFreeOffers('lead-free solder, free of charge', 'x'), 'lead-free solder, free of charge');
+});
+test('the claim audit answer is parsed and bad entries dropped', () => {
+  const paths = ['src/components/A.tsx', 'src/components/B.tsx'];
+  const claims = parseClaimAudit('Here: [{"f":1,"text":"30 YEARS","why":"lifespan not given"},{"f":9,"text":"x"},{"f":2,"text":""},{"f":2,"text":"Savile Row"}] done', paths);
+  assert.deepEqual(claims.map((c) => [c.path, c.text]), [['src/components/A.tsx', '30 YEARS'], ['src/components/B.tsx', 'Savile Row']]);
+  assert.deepEqual(parseClaimAudit('nothing', paths), []);
+  assert.deepEqual(parseClaimAudit('[oops', paths), []);
+});
+test('the runtime shrinks a headline that does not fit', () => {
+  const runtime = generateDynamicsRuntimeComponent();
+  assert.ok(runtime.includes("'h1, h2, h3'") && runtime.includes('scrollWidth'));
+  assert.ok(runtime.includes('watchSides') && runtime.includes('paddingBottom'), 'the phone watcher is in');
 });
 
 console.log(`\n${passed} tests passed`);

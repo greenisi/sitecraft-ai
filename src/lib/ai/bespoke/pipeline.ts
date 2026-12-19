@@ -22,9 +22,11 @@ import {
   findWrongPhotos,
   keepLivePhotos,
   replaceRejectedPhotos,
+  stripPhotos,
   verifiedGalleryBlock,
 } from './photo-check';
 import { sanitizeSiteCss } from './site-css';
+import { auditClaims } from './fact-check';
 import {
   buildDirectionPrompts,
   buildFoundationPrompts,
@@ -48,7 +50,7 @@ const PAGE_CONCURRENCY = 4;
 /** Files the fact check reads: every section component and every page file. */
 export const HONESTY_CHECKED = /^src\/(?:components\/[^/]+|app\/(?:.+\/)?page)\.tsx$/;
 /** Most files the fact check will rewrite in one build. */
-const MAX_HONESTY_REPAIRS = 8;
+const MAX_HONESTY_REPAIRS = 14;
 /** A site with more pages than this builds the first ones bespoke and stops. */
 const MAX_PAGES = 6;
 
@@ -186,6 +188,32 @@ export function tidyDoubleHyphens(source: string): string {
   return source.replace(/([A-Za-z0-9.)'\u2019]) -{2,3} (?=[A-Za-z])/g, '$1, ');
 }
 
+/**
+ * "Free inspection" is an offer, and only the owner can make it. When nothing
+ * the owner said contains the word, the offer loses its "free" and keeps its
+ * noun and its capitalisation: "FREE QUOTE" becomes "QUOTE".
+ */
+export function scrubFreeOffers(source: string, ownerSaid: string): string {
+  if (/\bfree\b/i.test(ownerSaid)) return source;
+  return source.replace(
+    /\b(your |a |an |our )?(free|no[- ]cost|complimentary|no[- ]obligation),? (in-home |on-site |roof |written )?(inspection|quote|estimate|consultation|fitting|assessment|measure|callout|evaluation)(s?)\b/gi,
+    (_match, lead: string | undefined, _free: string, mid: string | undefined, noun: string, plural: string) => {
+      const upper = _free === _free.toUpperCase();
+      const capital = /^[A-Z]/.test(_free);
+      let rest = `${mid ?? ''}${noun}${plural}`;
+      if (upper) rest = rest.toUpperCase();
+      else if (capital) rest = rest.charAt(0).toUpperCase() + rest.slice(1);
+      let article = lead ?? '';
+      if (/^an? $/i.test(article)) {
+        const an = /^[aeiou]/i.test(rest);
+        article = (/^A/.test(article) ? 'A' : 'a') + (an ? 'n ' : ' ');
+        if (lead === lead?.toUpperCase() && upper) article = article.toUpperCase();
+      }
+      return `${article}${rest}`;
+    }
+  );
+}
+
 /** The gate's fabrication findings for one file, and nothing about its styling. */
 export function honestyIssues(
   file: GeneratedFile,
@@ -213,6 +241,7 @@ async function repairHonesty(
     'Fix them like this:',
     '- Remove every testimonial, review, rating and customer quote. Put in their place plain copy about what a customer can expect, written from the trade itself, in the same layout and with the same class names.',
     '- Remove every claim of being licensed, insured, certified, bonded or award-winning, and any number, year, price, place or named job that the owner did not give. Reword the sentence so it still reads well without it.',
+    '- For each quoted phrase above, rewrite the line it sits in so the claim is gone and the line still does its job at the same length. A headline stays a headline of about the same number of words. A quote from a person becomes a plain statement of how the work is done, with no speaker. A list of places keeps only places the owner named, or becomes kinds of work.',
     '- Change nothing else: keep the component name, the imports, the structure, the class names and the motion attributes.',
     '```tsx\n' + file.content + '\n```',
   ].join('\n\n');
@@ -541,15 +570,31 @@ export async function* generateBespokeComponents(
     .filter(Boolean)
     .join(' ');
   const before = new Map(allFiles.map((file) => [file.path, file.content]));
-  const flagged = allFiles
-    // Section components, and page files too: a page's search description is
-    // copy the owner never sees in the preview but Google shows to customers.
-    .filter((file) => HONESTY_CHECKED.test(file.path))
-    .map((file) => ({ file, claims: honestyIssues(file, artDirection, knownFacts) }))
-    .filter((entry) => entry.claims.length > 0)
-    .slice(0, MAX_HONESTY_REPAIRS);
-  if (flagged.length > 0) {
-    yield { type: 'component-start', stage: 'components', componentName: 'Fact check' };
+  // Section components, and page files too: a page's search description is
+  // copy the owner never sees in the preview but Google shows to customers.
+  yield { type: 'component-start', stage: 'components', componentName: 'Fact check' };
+  // Two rounds: the first reads everything, the second re-reads only what was
+  // rewritten, because a rewrite can leave a claim behind or word a new one.
+  let toCheck = allFiles.filter((file) => HONESTY_CHECKED.test(file.path));
+  for (let round = 0; round < 2 && toCheck.length > 0; round++) {
+    // A second reader for what patterns cannot see: a lifespan promised in a
+    // headline, a quote "from the owner", a town the owner never named.
+    const read = await auditClaims(toCheck, knownFacts);
+    const flagged = toCheck
+      .map((file) => ({
+        file,
+        claims: [
+          ...honestyIssues(file, artDirection, knownFacts),
+          ...read
+            .filter((claim) => claim.path === file.path)
+            .map((claim) => `the owner never said this: "${claim.text}"${claim.why ? ` (${claim.why})` : ''}`),
+        ],
+      }))
+      .filter((entry) => entry.claims.length > 0)
+      .sort((x, y) => y.claims.length - x.claims.length)
+      .slice(0, MAX_HONESTY_REPAIRS);
+    if (flagged.length === 0) break;
+    console.log(`[bespoke] fact check round ${round + 1}: ${flagged.length} file(s) rewritten`);
     const repaired = await Promise.all(
       flagged.map(async ({ file, claims }) => {
         const rewritten = await repairHonesty(model, file, claims, brief);
@@ -557,11 +602,22 @@ export async function* generateBespokeComponents(
         return content ? { ...file, content } : null;
       })
     );
+    toCheck = [];
     for (const file of repaired) {
       if (!file) continue;
       const index = allFiles.findIndex((item) => item.path === file.path);
-      if (index !== -1) allFiles[index] = file;
+      if (index !== -1) {
+        allFiles[index] = file;
+        toCheck.push(file);
+      }
     }
+  }
+
+  for (let index = 0; index < allFiles.length; index++) {
+    const file = allFiles[index];
+    if (!/\.tsx$/.test(file.path)) continue;
+    const content = scrubFreeOffers(file.content, knownFacts);
+    if (content !== file.content) allFiles[index] = { ...file, content };
   }
 
   // ── 5. Photo check ──────────────────────────────────────────────────────
@@ -581,6 +637,10 @@ export async function* generateBespokeComponents(
       console.log(`[bespoke] photo check rejected ${wrong.length} of ${photos.length}`);
       files = replaceRejectedPhotos(files, wrong, good);
     }
+    // A photo that is missing or wrong and has nothing to take its place is
+    // taken out: an empty frame in the site's colours beats a stranger's photo.
+    const unusable = photos.map((photo) => photo.id).filter((id) => !live.has(id) || (wrong.includes(id) && good.length === 0));
+    if (unusable.length > 0) files = stripPhotos(files, unusable);
   }
 
   // ── 6. Deterministic passes, the same guards the standard path runs ──────

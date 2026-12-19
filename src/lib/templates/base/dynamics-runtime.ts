@@ -260,6 +260,119 @@ export default function DynamicsRuntime() {
       });
     }
 
+    // ── 2c. Layout watcher ──────────────────────────────────────────────
+    // Runs on the visitor's own screen, on load, when fonts arrive and on
+    // every resize or rotation, and repairs what it finds:
+    //   - a headline wider than its column is shrunk until it fits (a
+    //     display headline sized in vw overflows when one word is long);
+    //   - anything sticking out past the side of a phone screen is held to
+    //     the screen width, unless it sits in a strip meant to scroll or be
+    //     cropped sideways;
+    //   - the page is padded so a floating bar at the bottom never covers
+    //     the last thing on it.
+    const watchSides = () => {
+      const vw = document.documentElement.clientWidth;
+      if (vw >= 768) return;
+      const cropped = (el: HTMLElement) => {
+        for (let node = el.parentElement; node && node !== document.body; node = node.parentElement) {
+          const style = getComputedStyle(node);
+          if (style.overflowX !== 'visible' || style.position === 'fixed') return true;
+        }
+        return false;
+      };
+      document.querySelectorAll<HTMLElement>('main *, footer *').forEach((el) => {
+        if (el.dataset.watchFixed || el.closest('svg')) return;
+        const rect = el.getBoundingClientRect();
+        if (rect.width === 0 || (rect.right <= vw + 1 && rect.left >= -1)) return;
+        const style = getComputedStyle(el);
+        if (style.position === 'absolute' || style.position === 'fixed' || style.transform !== 'none') return;
+        if (cropped(el)) return;
+        el.dataset.watchFixed = '1';
+        el.style.maxWidth = '100%';
+        el.style.minWidth = '0';
+        el.style.overflowWrap = 'anywhere';
+        if (el.tagName === 'IMG' || el.tagName === 'VIDEO') el.style.height = 'auto';
+        if (el.tagName === 'TABLE' || el.tagName === 'PRE') {
+          el.style.display = 'block';
+          el.style.overflowX = 'auto';
+        }
+      });
+      let dock = 0;
+      document.querySelectorAll<HTMLElement>('nav, header, [role="navigation"], body > *, body > * > *, body > * > * > *').forEach((el) => {
+        const style = getComputedStyle(el);
+        if (style.position !== 'fixed' || style.display === 'none' || style.visibility === 'hidden') return;
+        const rect = el.getBoundingClientRect();
+        if (rect.height > 0 && rect.height < 160 && rect.width > vw * 0.4 && window.innerHeight - rect.bottom < 40) {
+          dock = Math.max(dock, window.innerHeight - rect.top);
+        }
+      });
+      if (dock > 0) {
+        const have = parseFloat(getComputedStyle(document.body).paddingBottom) || 0;
+        const main = document.querySelector<HTMLElement>('main');
+        const inner = main ? parseFloat(getComputedStyle(main).paddingBottom) || 0 : 0;
+        if (have + inner < dock) document.body.style.paddingBottom = Math.ceil(dock + 12 - inner) + 'px';
+      }
+    };
+    //   - a first headline tucked under the fixed top bar is pushed clear.
+    const clearTopBar = () => {
+      if (window.scrollY > 4) return;
+      const first = document.querySelector<HTMLElement>('main h1');
+      const main = document.querySelector<HTMLElement>('main');
+      if (!first || !main) return;
+      let bar = 0;
+      document.querySelectorAll<HTMLElement>('nav, header, [role="navigation"], body > *, body > * > *, body > * > * > *').forEach((el) => {
+        const style = getComputedStyle(el);
+        if (style.position !== 'fixed' || style.display === 'none' || style.visibility === 'hidden') return;
+        const rect = el.getBoundingClientRect();
+        if (rect.top <= 1 && rect.height > 0 && rect.height < 160 && rect.width > window.innerWidth * 0.6) {
+          bar = Math.max(bar, rect.bottom);
+        }
+      });
+      const gap = bar + 12 - first.getBoundingClientRect().top;
+      if (bar > 0 && gap > 0) {
+        const have = parseFloat(getComputedStyle(main).paddingTop) || 0;
+        main.style.paddingTop = Math.ceil(have + gap) + 'px';
+      }
+    };
+    const headlines = Array.from(document.querySelectorAll<HTMLElement>('h1, h2, h3'));
+    {
+      const fit = () => {
+        watchSides();
+        clearTopBar();
+        for (const h of headlines) {
+          h.style.fontSize = '';
+          for (let pass = 0; pass < 3; pass++) {
+            let ratio = 1;
+            const boxes = [h, ...Array.from(h.querySelectorAll<HTMLElement>('*'))];
+            for (const box of boxes) {
+              if (box.clientWidth > 0 && box.scrollWidth > box.clientWidth + 1) {
+                ratio = Math.min(ratio, box.clientWidth / box.scrollWidth);
+              }
+            }
+            const overshoot = h.getBoundingClientRect().right - document.documentElement.clientWidth;
+            if (overshoot > 1 && h.offsetWidth > overshoot) {
+              ratio = Math.min(ratio, (h.offsetWidth - overshoot) / h.offsetWidth);
+            }
+            if (ratio >= 1) break;
+            const size = parseFloat(getComputedStyle(h).fontSize);
+            h.style.fontSize = Math.max(28, size * ratio * 0.98).toFixed(1) + 'px';
+          }
+        }
+      };
+      fit();
+      if (document.fonts && document.fonts.ready) document.fonts.ready.then(fit).catch(() => {});
+      let fitTimer = 0;
+      const onFit = () => {
+        window.clearTimeout(fitTimer);
+        fitTimer = window.setTimeout(fit, 120);
+      };
+      window.addEventListener('resize', onFit);
+      cleanups.push(() => {
+        window.removeEventListener('resize', onFit);
+        window.clearTimeout(fitTimer);
+      });
+    }
+
     // ── 3. Scroll progress bar ──────────────────────────────────────────
     const bar = document.createElement('div');
     bar.setAttribute('aria-hidden', 'true');

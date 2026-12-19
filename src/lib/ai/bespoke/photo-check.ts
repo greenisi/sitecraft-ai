@@ -51,6 +51,19 @@ export function replaceRejectedPhotos<T extends CheckedFile>(
   });
 }
 
+/** Removes the <img> elements and CSS backgrounds that use the given photos. */
+export function stripPhotos<T extends CheckedFile>(files: T[], ids: string[]): T[] {
+  if (ids.length === 0) return files;
+  const escaped = ids.map((id) => id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  const img = new RegExp(`<img\\b[^<>]*?(?:${escaped})[^<>]*?/>`, 'g');
+  const cssUrl = new RegExp(`url\\((['"]?)https://images\\.unsplash\\.com/(?:${escaped})[^)]*\\)`, 'g');
+  return files.map((file) => {
+    if (!/\.(tsx|css)$/.test(file.path)) return file;
+    const content = file.content.replace(img, '').replace(cssUrl, 'none');
+    return content === file.content ? file : { ...file, content };
+  });
+}
+
 /**
  * Looks at each photo and says whether it belongs on this business's site.
  *
