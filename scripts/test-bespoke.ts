@@ -9,6 +9,8 @@ import { isBespokeBuild } from '../src/lib/ai/bespoke/mode';
 import { pageFilePath, pagePrefix } from '../src/lib/ai/bespoke/prompts';
 import { makeRevealsFailOpen, sanitizeSiteCss } from '../src/lib/ai/bespoke/site-css';
 import { extractProjectId, HONESTY_CHECKED, honestyIssues, parseDirection, prefixBlueprintSections, tidyDoubleHyphens } from '../src/lib/ai/bespoke/pipeline';
+import { buildVerifiedGallery, collectPhotos, parseDescribedVerdicts, parsePexelsResults, parseVerdicts, replaceRejectedPhotos, verifiedGalleryBlock } from '../src/lib/ai/bespoke/photo-check';
+import { generateDynamicsRuntimeComponent } from '../src/lib/templates/base/dynamics-runtime';
 import { parseIconImport } from '../src/lib/preview/icon-imports';
 import { generateGlobalsCss } from '../src/lib/templates/base/globals-css';
 import { generateRootLayout } from '../src/lib/templates/base/root-layout';
@@ -142,6 +144,57 @@ test('double hyphens between words become a comma, code is untouched', () => {
   assert.equal(tidyDoubleHyphens('no pressure -- no runaround'), 'no pressure, no runaround');
   const code = "let i = 3; i--; const a = 'var(--rr-ink)'; // -- note\nstyle={{ '--x': 1 }}";
   assert.equal(tidyDoubleHyphens(code), code);
+});
+
+console.log('photos');
+const photoFiles = [
+  { path: 'src/components/A.tsx', content: '<img src="https://images.unsplash.com/photo-111-aaa?w=1200&q=80" alt="roofer on a pitched roof" />\n<img src="https://images.unsplash.com/photo-222-bbb?w=800" alt="plate of food" />' },
+  { path: 'src/components/B.tsx', content: '<img src="https://images.unsplash.com/photo-111-aaa?w=600" alt="again" />' },
+  { path: 'src/lib/x.json', content: 'https://images.unsplash.com/photo-999-zzz' },
+];
+test('each photo is collected once, with its alt text', () => {
+  assert.deepEqual(collectPhotos(photoFiles), [
+    { id: 'photo-111-aaa', alt: 'roofer on a pitched roof' },
+    { id: 'photo-222-bbb', alt: 'plate of food' },
+  ]);
+});
+test('verdicts are read leniently and bad answers reject nothing', () => {
+  const batch = collectPhotos(photoFiles);
+  assert.deepEqual(parseVerdicts('Sure: [{"n":1,"ok":true},{"n":2,"ok":false},{"n":9,"ok":false}]', batch), ['photo-222-bbb']);
+  assert.deepEqual(parseVerdicts('no idea', batch), []);
+  assert.deepEqual(parseVerdicts('[oops', batch), []);
+});
+test('a rejected photo is swapped for an accepted one, sizing kept', () => {
+  const out = replaceRejectedPhotos(photoFiles, ['photo-222-bbb'], ['photo-111-aaa']);
+  assert.ok(out[0].content.includes('photo-111-aaa?w=800'));
+  assert.ok(!out[0].content.includes('photo-222-bbb'));
+  assert.equal(out[1], photoFiles[1], 'untouched files are returned as they were');
+  assert.equal(replaceRejectedPhotos(photoFiles, ['photo-222-bbb'], []), photoFiles, 'nothing to swap in means no change');
+});
+
+test('search results become bare image URLs from the photo host only', () => {
+  const urls = parsePexelsResults({ photos: [
+    { src: { original: 'https://images.pexels.com/photos/1/pexels-photo-1.jpeg?x=1' } },
+    { src: { original: 'https://evil.test/a.jpg' } },
+    { src: {} },
+  ] });
+  assert.deepEqual(urls, ['https://images.pexels.com/photos/1/pexels-photo-1.jpeg']);
+  assert.deepEqual(parsePexelsResults({ error: 'nope' }), []);
+});
+test('only photos a reviewer accepted make the set, with what they show', () => {
+  const urls = ['https://images.pexels.com/a.jpeg', 'https://images.pexels.com/b.jpeg'];
+  const kept = parseDescribedVerdicts('[{"n":1,"ok":true,"shows":"roofer on a roof"},{"n":2,"ok":false,"shows":"pasta"},{"n":7,"ok":true}]', urls);
+  assert.deepEqual(kept, [{ url: urls[0], shows: 'roofer on a roof' }]);
+  const block = verifiedGalleryBlock(kept);
+  assert.ok(block.includes(`- ${urls[0]} : roofer on a roof`) && !block.includes('b.jpeg'));
+});
+
+console.log('runtime');
+test('the motion kit is in the runtime and authored reveals are observed', () => {
+  const runtime = generateDynamicsRuntimeComponent();
+  for (const part of ['[data-progress]', "setProperty('--p'", '[data-magnetic],[data-tilt]', "querySelectorAll<HTMLElement>('[data-reveal]')", 'prefers-reduced-motion']) {
+    assert.ok(runtime.includes(part), `runtime is missing ${part}`);
+  }
 });
 
 console.log('stylesheet');

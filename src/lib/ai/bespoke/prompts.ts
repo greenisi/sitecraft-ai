@@ -56,6 +56,8 @@ export interface BespokeDirection {
   devices: string[];
   /** How the copy sounds. */
   voice: string;
+  /** Stock-photo search phrases for this business, used to build its photo set. */
+  photoQueries: string[];
   /** How the home page opens: the one composition a visitor remembers. */
   hero: string;
   /** A working interactive tool on the home page, specific to this trade. */
@@ -101,6 +103,34 @@ const CRAFT_RULES = `CRAFT. The failure to avoid is a tidy, polite, forgettable 
 - Decoration comes from the direction's devices and the business's world. No generic blobs, glows, floating shapes, emoji, sparkles, rainbow gradients or gradient text.
 - Every interactive element has a visible hover and focus state and a tap target of at least 44px.
 - Write real copy for every section, short and punchy at display size. No placeholder text, no lorem ipsum.`;
+
+const DEPTH_AND_MOTION = `DEPTH AND MOTION. A flat page of text on plain panels, with things that only fade in, is a failed page. These are the techniques; use most of them, in this site's own vocabulary. The snippets show the mechanism, not the look: never copy their names, colours or values.
+
+DEPTH
+- Layer the hero. Two stacked layers hold the same giant headline: an ink layer on the page colour, and a photo or colour layer on top of it, cut with a diagonal clip-path, in which the headline is repeated in the light colour or as an outline. The type appears to pass behind the cut.
+    .stage { position: relative; overflow: hidden; --cut: polygon(58% 0, 100% 0, 100% 100%, 42% 100%); }
+    .stage__photo { position: absolute; inset: 0; clip-path: var(--cut); }
+    .stage__photo .word--accent { color: transparent; -webkit-text-stroke: 2px currentColor; }
+- Give surfaces a material. Every large surface carries a texture drawn in CSS: ruled or grid paper (repeating-linear-gradient at 1px), hatching, hazard stripes, brickwork, weave, blueprint lines, or grain from an inline SVG feTurbulence data URI at low opacity. Dark sections get one too.
+- Make things solid. Hard offset shadows with no blur (box-shadow: 7px 7px 0 var(--ink)), borders 2 to 3px thick, corner cuts and angled edges with clip-path, tabs and notches. Panels sit on top of other panels, offset.
+- Cross the lines. Cards, photos, stamps and giant numerals straddle the boundary between two sections using negative margins or translate, so sections interlock instead of stacking. A panel overlaps the photo beside it.
+- Put things in front of and behind the text: a giant outlined numeral or word behind a heading, a rotated stamp or label over a photo corner, a caption plate pinned to an image, a status strip docked under the hero.
+- Hold something still while the rest moves: a section heading that is position: sticky beside a long list, or a tall section whose inner panel pins while its steps scroll.
+
+MOTION (all of it must leave the page fully visible if scripts are off or motion is reduced)
+- Choreograph the first second. Headline lines wipe in one after another with clip-path and a stagger (each line wrapped in a span, animation-delay rising by about 0.12s), the photo layer cuts in after them, the stamp pops in last. All CSS keyframes with animation-fill-mode: both.
+    @keyframes line-in { from { clip-path: inset(0 100% 0 0); transform: translateY(18%); } to { clip-path: inset(0 0 0 0); transform: none; } }
+- Tie movement to scrolling. Put data-progress on an element and the runtime sets the CSS variable --p on it, running from 0 as it enters the bottom of the screen to 1 as it leaves the top. Drive transforms from it, always with a fallback so it sits correctly without scripts:
+    .band__word { transform: translateX(calc((0.5 - var(--p, 0.5)) * 40vw)); }      /* a giant word that slides sideways as you scroll */
+    .frame img   { transform: scale(calc(1.25 - var(--p, 0.5) * 0.25)); }             /* a photo that settles as it rises */
+    .rule        { transform: scaleX(var(--p, 1)); transform-origin: left; }          /* a rule that draws across */
+  Use it at least four times per page: giant background words, photos inside frames, rules and progress tracks, numerals that drift at a different speed from their text.
+- Reveal with character. Inside a [data-reveal] block, animate children when the runtime adds is-in: headings wipe in by clip-path, list rows arrive one after another (transition-delay from an inline --i), SVG lines draw (pathLength="1", stroke-dasharray: 1, stroke-dashoffset from 1 to 0), stamps rotate into place. Un-revealed states live only under html[data-motion] [data-reveal].
+- Keep something always moving: a marquee band in the display face, a stamp whose ring of text rotates (SVG textPath, 20s linear infinite), a pulsing status dot, a ticker that cycles lines.
+- Numbers count. A bare numeral in large display type counts up by itself when it scrolls in; give the page two or three such numerals only when the brief supplies real ones, otherwise count steps and stages (01, 02, 03).
+- Make hovering feel physical. Rows fill with colour from one side (background-size transition) and their arrow slides; buttons with a hard shadow move into it when pressed (translate plus shadow to 0); data-magnetic on the main call-to-action makes it lean toward the pointer; data-tilt on a feature panel tilts it in 3D.
+- Timing: entrances 500 to 950ms with cubic-bezier(.77,0,.18,1) or cubic-bezier(.16,1,.3,1); hovers 150 to 300ms. Wrap every animation and transition that moves things in @media (prefers-reduced-motion: no-preference).
+- site.css defines at least eight @keyframes, and every section on every page has at least one thing that moves on entrance, scroll or hover.`;
 
 const PHONE_RULES = `PHONES ARE A FIRST-CLASS LAYOUT, BUILT LIKE AN APP.
 - Design the 390px layout deliberately. It is its own composition, not the desktop one squeezed.
@@ -208,6 +238,7 @@ Return ONLY a JSON object, no markdown and no commentary, in exactly this shape:
   "motion": ["three or four named moves, each with what it is used for and its timing"],
   "devices": ["two or three recurring visual devices specific to this business, each described so it can be drawn in CSS or inline SVG"],
   "voice": "how the copy sounds, with one example line",
+  "photoQueries": ["six stock-photo search phrases, two to four words each, that would find good pictures for this business: people doing the work, close-ups of materials and tools, the finished result, the setting"],
   "hero": "how the home page opens. Not a photo with a headline over it. Describe a composition someone would screenshot: the headline size and how it breaks, what collides with what, where colour floods the screen, what moves in the first second",
   "centerpiece": "one working interactive tool for the home page that a visitor of this trade would actually use, with its inputs and what it shows as they change. It must be honest without any price or number from the owner: a symptom picker that says which job this is and what happens next, a which-service-do-I-need chooser, a step-through of the day of the job, a measurement or prep checklist that builds a summary to send. Never a price calculator unless the brief gives prices",
   "phoneTabs": [{ "label": "Home", "icon": "Home", "href": "/" }]
@@ -246,6 +277,8 @@ export function buildFoundationPrompts(
 
 ${CRAFT_RULES}
 
+${DEPTH_AND_MOTION}
+
 ${PHONE_RULES}
 
 ${RUNTIME_RULES}
@@ -255,6 +288,7 @@ ${HONESTY_RULES}
 OUTPUT. Return only fenced code blocks, each opened with a language tag, a colon and the file path, for example \`\`\`css:src/app/site.css. No commentary outside the blocks. Write these files, in this order:
 
 1. src/app/site.css
+   - Is long and rich: 900 lines or more. It holds the textures, the layered hero stage, the keyframes, the --p scroll-linked classes, the reveal choreography and the hover physics as ready-made classes, so page developers can reach for depth and motion by class name.
    - Defines the big moves as classes pages can reuse: the giant display headline and its accent/outline variants, section heading sizes, full-bleed colour section blocks for the dark, primary and accent surfaces (each with correct text colours), the angled section edge, the marquee band, the ruled index row with its hover inversion, the hard-shadow button with a pressed state, the stamp or label, and the giant numeral.
    - Starts with a comment block titled CLASS GUIDE listing every class you define and when to use it. Page developers read this guide and nothing else, so keep it accurate.
    - :root custom properties for the palette (copy the hex values given), type scale, spacing rhythm, radii, borders, shadows, easings and durations.
@@ -331,6 +365,8 @@ export function buildPagePrompts(args: {
 
 ${CRAFT_RULES}
 
+${DEPTH_AND_MOTION}
+
 ${PHONE_RULES}
 
 ${RUNTIME_RULES}
@@ -375,7 +411,7 @@ The page file is a server component: imports, \`export const metadata\` with a t
 
   const centerpieceNote =
     page.path === '/'
-      ? `This is the home page. It opens with the composition described in the direction ("Home page opening"), and it contains the interactive centrepiece as its own client component named HomeCenterpiece, placed in the first half of the page, in addition to the planned sections.`
+      ? `This is the home page. It opens with the composition described in the direction ("Home page opening"), built as a layered stage: the giant headline on the page colour, and over it a photo or colour layer cut by a diagonal clip-path in which the same headline is repeated in a light colour or as an outline, with lines that wipe in one after another, plus a rotating stamp or a docked status strip. It also contains the interactive centrepiece as its own client component named HomeCenterpiece, placed in the first half of the page, in addition to the planned sections.`
       : `This is an inner page. Its opening is a large typographic banner on a strong colour surface, not a photo, and it is as bold as the home page.`;
 
   const user = `${centerpieceNote}

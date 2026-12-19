@@ -199,6 +199,67 @@ export default function DynamicsRuntime() {
       cleanups.push(() => io.disconnect());
     }
 
+    // ── 2b. Motion kit for pages that author their own motion ───────────
+    // Three attribute-driven behaviours. None of them hides anything, so a
+    // page that uses them still reads fully if this script never runs.
+    //
+    //   data-progress   sets --p on the element, 0 as it enters the bottom of
+    //                   the screen and 1 as it leaves the top. The page's CSS
+    //                   turns that into any scroll-linked movement it likes.
+    //   data-magnetic   the element leans toward the pointer while hovered.
+    //   data-tilt       the element tilts in 3D under the pointer.
+    const tracked = Array.from(document.querySelectorAll<HTMLElement>('[data-progress]'));
+    if (tracked.length > 0) {
+      let raf = 0;
+      const update = () => {
+        const vh = window.innerHeight;
+        for (const el of tracked) {
+          const rect = el.getBoundingClientRect();
+          if (rect.bottom < -vh * 0.5 || rect.top > vh * 1.5) continue;
+          const p = (vh - rect.top) / (vh + rect.height);
+          el.style.setProperty('--p', Math.min(1, Math.max(0, p)).toFixed(4));
+        }
+      };
+      const onScroll = () => {
+        cancelAnimationFrame(raf);
+        raf = requestAnimationFrame(update);
+      };
+      update();
+      window.addEventListener('scroll', onScroll, { passive: true });
+      window.addEventListener('resize', onScroll);
+      cleanups.push(() => {
+        window.removeEventListener('scroll', onScroll);
+        window.removeEventListener('resize', onScroll);
+        cancelAnimationFrame(raf);
+      });
+    }
+
+    if (window.matchMedia('(hover: hover) and (pointer: fine)').matches) {
+      document.querySelectorAll<HTMLElement>('[data-magnetic],[data-tilt]').forEach((el) => {
+        const tilt = el.hasAttribute('data-tilt');
+        const strength = parseFloat(el.dataset.magnetic || el.dataset.tilt || '') || (tilt ? 7 : 0.28);
+        const move = (event: PointerEvent) => {
+          const rect = el.getBoundingClientRect();
+          const x = (event.clientX - rect.left) / rect.width - 0.5;
+          const y = (event.clientY - rect.top) / rect.height - 0.5;
+          el.style.transition = 'transform 90ms ease-out';
+          el.style.transform = tilt
+            ? 'perspective(900px) rotateX(' + (-y * strength).toFixed(2) + 'deg) rotateY(' + (x * strength).toFixed(2) + 'deg)'
+            : 'translate(' + (x * rect.width * strength).toFixed(1) + 'px,' + (y * rect.height * strength).toFixed(1) + 'px)';
+        };
+        const leave = () => {
+          el.style.transition = 'transform 420ms cubic-bezier(.16,1,.3,1)';
+          el.style.transform = '';
+        };
+        el.addEventListener('pointermove', move);
+        el.addEventListener('pointerleave', leave);
+        cleanups.push(() => {
+          el.removeEventListener('pointermove', move);
+          el.removeEventListener('pointerleave', leave);
+        });
+      });
+    }
+
     // ── 3. Scroll progress bar ──────────────────────────────────────────
     const bar = document.createElement('div');
     bar.setAttribute('aria-hidden', 'true');

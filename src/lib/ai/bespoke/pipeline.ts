@@ -16,6 +16,14 @@ import { generateGlobalsCss } from '@/lib/templates/base/globals-css';
 import { generateRootLayout } from '@/lib/templates/base/root-layout';
 import { generatePageFile } from '@/lib/export/file-tree';
 import { resolveFontOr } from './fonts';
+import {
+  buildVerifiedGallery,
+  collectPhotos,
+  findWrongPhotos,
+  keepLivePhotos,
+  replaceRejectedPhotos,
+  verifiedGalleryBlock,
+} from './photo-check';
 import { sanitizeSiteCss } from './site-css';
 import {
   buildDirectionPrompts,
@@ -112,6 +120,7 @@ export function parseDirection(raw: string, blueprint: PageBlueprint): BespokeDi
     motion: list(data.motion).slice(0, 5),
     devices: list(data.devices).slice(0, 4),
     voice: text(data.voice, 'Plain and specific.'),
+    photoQueries: list(data.photoQueries).slice(0, 6),
     hero: text(data.hero, 'An enormous headline that fills the first screen, one line in the accent colour, over a full-bleed dark surface.'),
     centerpiece: text(data.centerpiece, 'A which-service-do-I-need chooser: the visitor picks what they are seeing, and it names the job, what happens on the day and what to have ready, then offers the booking form.'),
     phoneTabs: tabs.length >= 2 ? tabs : defaultTabs(blueprint),
@@ -161,9 +170,9 @@ export function prefixBlueprintSections(blueprint: PageBlueprint): PageBlueprint
  */
 export const NO_GALLERY_BLOCK = `
 === PHOTOGRAPHY: ONE HERO IMAGE AT MOST ===
-There is no verified photo set for this trade, and photo IDs recalled from memory often show the wrong subject. So:
-1. The whole site may use ONE photograph: the home page hero. Use it only if you are certain both that the ID exists and that it shows this trade's work. If you are not certain, the hero is typographic and the site has no photographs at all.
-2. Every other visual is made, not found: oversized type, numerals, ruled tables, diagrams drawn with CSS or inline SVG, patterns, and the signature devices from the direction.
+There is no checked photo set for this site, and photo ids recalled from memory are usually dead or show the wrong subject. So:
+1. The whole site may use ONE photograph, in the home page hero, and only if you are certain both that the id exists and that it shows this trade's work. If you are not certain, use none.
+2. Every other visual is made, not found: oversized type, numerals, ruled tables, diagrams and illustrations drawn with CSS or inline SVG, textures and patterns, and the signature devices from the direction. Draw the trade: a roof section, a jacket pattern, a floor plan, a tool.
 3. Do not build photo galleries, portfolio grids, before/after sliders, team photos or image cards. Where the page plan asks for one, present the same content as a typographic list, a specification table or a drawn diagram.
 4. Pages other than the home page contain no <img> elements.
 `;
@@ -284,8 +293,8 @@ export async function* generateBespokeComponents(
   const galleryCtx = createGalleryContext(
     getIndustryGallery(config.business.industry, config.business.description)
   );
-  const galleryBlock =
-    buildGalleryPromptBlock(config.business.industry, config.business.description) || NO_GALLERY_BLOCK;
+  const trade = `${config.business.name}, ${config.business.industry}. ${config.business.description}`;
+  const curatedGallery = buildGalleryPromptBlock(config.business.industry, config.business.description);
 
   const allFiles: GeneratedFile[] = [];
   let completed = 0;
@@ -333,6 +342,10 @@ export async function* generateBespokeComponents(
   designSystem.typography.headingFont = direction.fonts.display;
   designSystem.typography.bodyFont = direction.fonts.body;
   designSystem.typography.accentFont = direction.fonts.accent;
+
+  // A trade with no hand-picked photo set gets one searched and checked for
+  // it while the foundation is written.
+  const photoSet = curatedGallery ? null : buildVerifiedGallery(direction.photoQueries, trade);
 
   // ── 2. Foundation ───────────────────────────────────────────────────────
   const foundationPrompts = buildFoundationPrompts(brief, designSystem, blueprint, direction, projectId);
@@ -411,6 +424,9 @@ export async function* generateBespokeComponents(
   });
 
   // ── 3. Pages, in parallel ───────────────────────────────────────────────
+  const sitePhotos = photoSet ? await photoSet : [];
+  const galleryBlock =
+    curatedGallery || (sitePhotos.length >= 4 ? verifiedGalleryBlock(sitePhotos) : NO_GALLERY_BLOCK);
   const queue: BespokeEvent[] = [];
   const pageResults = new Map<string, GeneratedFile[]>();
 
@@ -548,8 +564,26 @@ export async function* generateBespokeComponents(
     }
   }
 
-  // ── 5. Deterministic passes, the same guards the standard path runs ──────
+  // ── 5. Photo check ──────────────────────────────────────────────────────
+  // Every photograph is looked at before the site ships. One that shows the
+  // wrong subject is swapped for one that passed.
   let files: GeneratedFile[] = allFiles.slice();
+  const photos = collectPhotos(files);
+  if (photos.length > 0) {
+    yield { type: 'component-start', stage: 'components', componentName: 'Photo check' };
+    // Photos from the site's own checked set need no second look.
+    const known = new Set<string>();
+    const unknown = photos.filter((photo) => !known.has(photo.id));
+    const live = new Set(await keepLivePhotos(unknown.map((photo) => photo.id)));
+    const wrong = await findWrongPhotos(unknown.filter((photo) => live.has(photo.id)), trade);
+    const good = photos.map((photo) => photo.id).filter((id) => live.has(id) && !wrong.includes(id));
+    if (wrong.length > 0) {
+      console.log(`[bespoke] photo check rejected ${wrong.length} of ${photos.length}`);
+      files = replaceRejectedPhotos(files, wrong, good);
+    }
+  }
+
+  // ── 6. Deterministic passes, the same guards the standard path runs ──────
   files = enforceLinkIntegrity(files).files;
   files = injectBookingForm(files).files;
   try {
