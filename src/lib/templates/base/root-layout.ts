@@ -1,8 +1,15 @@
 import type { GenerationConfig, DesignSystem } from '@/types/project';
+import { googleFontsHref } from '@/lib/ai/bespoke/fonts';
+
+export interface RootLayoutOptions {
+  /** Set for bespoke builds: the layout renders the site's own chrome and stylesheet. */
+  bespoke?: { footer: boolean; tabBar: boolean };
+}
 
 export function generateRootLayout(
   config: GenerationConfig,
-  designSystem: DesignSystem
+  designSystem: DesignSystem,
+  options: RootLayoutOptions = {}
 ): string {
   const headingFont = designSystem.typography.headingFont.replace(/ /g, '_');
   const bodyFont = designSystem.typography.bodyFont.replace(/ /g, '_');
@@ -20,6 +27,58 @@ export function generateRootLayout(
   const fontUrl = Array.from(fontFamilies)
     .map((f) => `family=${f.replace(/ /g, '+')}:wght@300;400;500;600;700;800`)
     .join('&');
+
+  if (options.bespoke) {
+    const { footer, tabBar } = options.bespoke;
+    const fontsHref = googleFontsHref([
+      designSystem.typography.headingFont,
+      designSystem.typography.bodyFont,
+      designSystem.typography.accentFont,
+    ]);
+    const fontLink = fontsHref
+      ? `\n        <link rel="preconnect" href="https://fonts.googleapis.com" />\n        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />\n        <link href="${fontsHref}" rel="stylesheet" />`
+      : '';
+    return `import type { Metadata } from 'next';
+import './globals.css';
+import './site.css';
+import Navbar from '@/components/Navbar';
+${footer ? "import Footer from '@/components/Footer';\n" : ''}${tabBar ? "import MobileTabBar from '@/components/MobileTabBar';\n" : ''}import SeoSchema from '@/components/SeoSchema';
+import DynamicsRuntime from '@/components/DynamicsRuntime';
+
+export const metadata: Metadata = {
+  title: '${titleStr}',
+  description: '${descStr}',
+};
+
+export const viewport = {
+  width: 'device-width',
+  initialScale: 1,
+  maximumScale: 5,
+  viewportFit: 'cover',
+};
+
+export default function RootLayout({
+  children,
+}: {
+  children: React.ReactNode;
+}) {
+  return (
+    <html lang="en">
+      <head>${fontLink}
+      </head>
+      <body className="min-h-screen antialiased overflow-x-hidden">
+        <SeoSchema />
+        <DynamicsRuntime />
+        <Navbar />
+        <div className="${tabBar ? 'pb-[calc(4.75rem+env(safe-area-inset-bottom))] md:pb-0' : ''}">
+          {children}
+        </div>
+${footer ? '        <Footer />\n' : ''}${tabBar ? '        <MobileTabBar />\n' : ''}      </body>
+    </html>
+  );
+}
+`;
+  }
 
   return `import type { Metadata } from 'next';
 import './globals.css';

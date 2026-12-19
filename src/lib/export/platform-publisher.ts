@@ -1128,7 +1128,22 @@ export async function publishToSubdomain(
     '/* Fix mobile menu dropdown inside backdrop-filter nav */',
     'nav > div[class*="fixed"], nav > div[class*="absolute"] { bottom: auto !important; height: calc(100vh - 4rem) !important; min-height: calc(100vh - 4rem) !important; }',  ].join('\n');
   const globalsFile = files.find((f: any) => f.file_path.endsWith('globals.css'));
-  if (globalsFile) {
+  // A bespoke site has its own stylesheet, with a designed top bar and a phone
+  // tab bar. The forced nav rules below would pin and blur both, so such a
+  // site gets only the overflow guard.
+  const hasSiteStylesheet = files.some((f: any) => f.file_path === 'src/app/site.css');
+  if (globalsFile && hasSiteStylesheet) {
+    const pubMarker = '/* Mobile overflow prevention';
+    const mIdx = globalsFile.content.indexOf(pubMarker);
+    if (mIdx >= 0) globalsFile.content = globalsFile.content.substring(0, mIdx).trimEnd();
+    globalsFile.content += [
+      '',
+      '/* Mobile overflow prevention — injected by publisher */',
+      'html, body { overflow-x: hidden !important; max-width: 100vw !important; }',
+      'img, video, iframe { max-width: 100%; }',
+      '',
+    ].join('\n');
+  } else if (globalsFile) {
     {
         // Always strip old publisher CSS and re-inject with latest rules
         const pubMarker = '/* Mobile overflow prevention';

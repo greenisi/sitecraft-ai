@@ -102,8 +102,16 @@ export default function DynamicsRuntime() {
     // motion on, every element stays visible.
     if ('IntersectionObserver' in window) {
       const REVEALS: string[] = ${revealSet};
-      const targets: HTMLElement[] = [];
-      document.querySelectorAll('section').forEach((section) => {
+      // Elements the page marked itself. These used to be skipped below and
+      // never observed, while the stylesheet still hid them, so an authored
+      // data-reveal stayed invisible for good. When a page chooses its own
+      // reveals they are the whole set: adding automatic ones inside them
+      // would hide a child of an already hidden block.
+      const targets: HTMLElement[] = Array.from(
+        document.querySelectorAll<HTMLElement>('[data-reveal]')
+      ).filter((el) => !el.closest('nav'));
+      const authored = targets.length > 0;
+      if (!authored) document.querySelectorAll('section').forEach((section) => {
         const kids = Array.from(
           section.querySelectorAll<HTMLElement>('h1,h2,h3,p,figure,blockquote,img,a[class],div[class*="rounded"]')
         )

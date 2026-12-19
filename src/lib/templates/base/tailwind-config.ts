@@ -19,7 +19,7 @@ module.exports = {
       fontFamily: {
         heading: ['${designSystem.typography.headingFont}', 'sans-serif'],
         body: ['${designSystem.typography.bodyFont}', 'sans-serif'],
-      },
+${designSystem.typography.accentFont ? `        accent: ['${designSystem.typography.accentFont}', 'monospace'],\n` : ''}      },
       borderRadius: ${JSON.stringify(designSystem.borderRadius, null, 8)},
       boxShadow: ${JSON.stringify(designSystem.shadows, null, 8)},
       keyframes: {
